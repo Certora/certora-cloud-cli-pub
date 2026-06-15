@@ -1,0 +1,238 @@
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  reuse:
+    name: REUSE license compliance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - name: Check SPDX/license headers (REUSE)
+        run: uv run reuse lint
+
+  build_package:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.build_package.outputs.VERSION }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+        with:
+          fetch-depth: 0
+          submodules: "recursive"
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - name: Lock check
+        run: make lock-check
+      - id: build_package
+        run: |
+          make build
+          ls -1 dist/
+          echo "VERSION=$(uvx dunamai from git)" >> $GITHUB_OUTPUT
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: certora-cloud-build
+          path: dist/
+          if-no-files-found: error
+
+  tests:
+    runs-on: ubuntu-latest
+    needs: [build_package]
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: certora-cloud-build
+          path: dist/
+
+      - uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5.0.5
+        with:
+          path: .mypy_cache
+          key: python${{ hashFiles('.python-version') }}-mypy-${{ hashFiles('uv.lock') }}
+          restore-keys: |
+            python${{ hashFiles('.python-version') }}-mypy-
+      - name: Install from wheel
+        run: |
+          uv sync --no-install-workspace --all-extras
+          uv pip install dist/*.whl
+
+      - name: Ruff
+        if: success() || failure()
+        run: make ruff
+
+      - name: Ruff Format
+        if: success() || failure()
+        run: make ruff-fmt-check
+
+      - name: Mypy
+        if: success() || failure()
+        run: make mypy
+
+      - name: Pyright
+        if: success() || failure()
+        run: make pyright
+
+      - name: Codespell
+        if: success() || failure()
+        run: make codespell
+
+      - name: Run Pytests
+        if: success() || failure()
+        run: |
+          make pytest
+          sed -i 's|/.*/certora_login|packages/certora_login/src/certora_login|g' .coverage.xml
+          sed -i 's|/.*/certora_login|packages/certora_login/src/certora_login|g' .coverage-junitxml.xml
+          sed -i 's|/.*/certora_cloud|src/certora_cloud|g' .coverage.xml
+          sed -i 's|/.*/certora_cloud|src/certora_cloud|g' .coverage-junitxml.xml
+
+      - name: Pytest coverage comment
+        if: github.event_name == 'pull_request'
+        uses: MishaKav/pytest-coverage-comment@dd5b80bde6d16941f336518e92929e89069d8451  # v1.7.2
+        with:
+          pytest-xml-coverage-path: .coverage.xml
+          junitxml-path: .coverage-junitxml.xml
+
+  sec_check:
+    name: Python Packages Vulnerability Check & Outdated Packages
+    runs-on: ubuntu-latest
+    needs: [build_package]
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: certora-cloud-build
+          path: dist/
+      - name: Install from wheel
+        run: |
+          uv sync --no-install-workspace --all-extras
+          uv pip install dist/*.whl
+      - name: Check for outdated packages
+        if: success() || failure()
+        run: |
+          make list-outdated | sed -E 's/(^|\s+|$)/ \| /g' | tee .outdated-packages
+      - name: Add report comment
+        uses: mshick/add-pr-comment@8e4927817251f1ff60c001f04568532b38e0b4a0  # v3.11.0
+        if: github.event_name == 'pull_request' && (success() || failure())
+        with:
+          message-path: .outdated-packages
+          refresh-message-position: true
+          allow-repeats: false
+      - name: Run uv audit
+        run: |
+          set -o pipefail
+          make sec-check | tee sec-report.md
+      - name: Add report comment
+        uses: mshick/add-pr-comment@8e4927817251f1ff60c001f04568532b38e0b4a0  # v3.11.0
+        if: github.event_name == 'pull_request' && failure()
+        with:
+          message-path: sec-report.md
+          refresh-message-position: true
+          allow-repeats: false
+
+  pre_commit:
+    runs-on: ubuntu-latest
+    needs: [build_package]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10  # v6.0.3
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39  # v8.2.0
+      - name: Install workspace
+        run: uv sync --all-packages --all-extras
+      - name: Run prek
+        run: make pre-commit
+
+  release:
+    name: GitHub Release
+    runs-on: ubuntu-latest
+    needs: [tests, build_package, sec_check, pre_commit]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: certora-cloud-build
+          path: dist/
+      - name: Github Release
+        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda  # v3.0.0
+        with:
+          files: |
+            dist/*.whl
+            dist/*.tar.gz
+
+  # --- PyPI publishing (trusted publishing / OIDC — no stored credentials) ---
+  # Pre-release tags (e.g. v0.1.0rc1) -> TestPyPI; final tags (v0.1.0) -> PyPI.
+  # Requires a "pending publisher" for `certora-cloud` on (Test)PyPI (repo
+  # certora-cloud-cli-pub, workflow main.yml, environment testpypi/pypi).
+  # certora_login ships inside the certora-cloud distribution (single package).
+  classify:
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    outputs:
+      prerelease: ${{ steps.detect.outputs.prerelease }}
+    steps:
+      - name: Detect pre-release from tag (PEP 440)
+        id: detect
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 -m pip install --quiet packaging
+          python3 - <<'PY'
+          import os
+          from packaging.version import Version
+          pre = Version(os.environ["TAG"].removeprefix("v")).is_prerelease
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"prerelease={'true' if pre else 'false'}\n")
+          PY
+
+  publish-testpypi:
+    name: Publish to TestPyPI
+    runs-on: ubuntu-latest
+    needs: [build_package, classify]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.classify.outputs.prerelease == 'true'
+    environment: testpypi
+    permissions:
+      id-token: write  # OIDC for trusted publishing
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: certora-cloud-build
+          path: dist/
+      - name: Publish to TestPyPI (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b  # v1.14.0
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    name: Publish to PyPI
+    runs-on: ubuntu-latest
+    needs: [build_package, tests, pre_commit, classify]
+    if: startsWith(github.ref, 'refs/tags/v') && needs.classify.outputs.prerelease == 'false'
+    environment: pypi
+    permissions:
+      id-token: write  # OIDC for trusted publishing
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: certora-cloud-build
+          path: dist/
+      - name: Publish to PyPI (trusted publishing)
+        uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b  # v1.14.0
