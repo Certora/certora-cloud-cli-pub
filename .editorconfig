@@ -1,0 +1,24 @@
+root = true
+
+[*]
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{js,json,jsx,mjs,ts,tsx,css,md}]
+indent_style = space
+indent_size = 2
+max_line_length = 160
+
+[*.{yml,yaml,toml}]
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_style = space
+indent_size = 4
+# Every source file carries an SPDX header (enforced by `reuse lint`):
+#   # SPDX-FileCopyrightText: 2026 Certora Ltd.
+#   #
+#   # SPDX-License-Identifier: GPL-3.0-only
+file_header_template = SPDX-FileCopyrightText: 2026 Certora Ltd.\n\nSPDX-License-Identifier: GPL-3.0-only
